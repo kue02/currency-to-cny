@@ -6,7 +6,7 @@
 
 * 脚本文件：`currency-to-cny.user.js`（单文件，直接安装即可）
 
-* 实测页面：[https://cloud.isif.net/pricing](https://cloud.isif.net/pricing)（原价 € 全部换算为 ¥，悬停可见原价）
+* 实测页面：[https://cloud.isif.net/pricing](https://cloud.isif.net/pricing)（原价 € 全部换算为 ¥，悬停金额可恢复原文）
 
 
 
@@ -51,9 +51,10 @@
 
 * **拆分节点**：能把 `<span>$</span><span>14</span><span>.99</span>` 这类跨标签拼接的价格合并换算
 
-* **不误伤**：`script/style/code/pre/textarea/input/contenteditable/.notranslate` 区域跳过；版本号 `1.2.3`、百分比、日期、`$5k`、`SKU-12345` 不处理
+* **不误伤**：`script/style/code/pre/textarea/input/contenteditable/.ccy-cny-skip` 区域跳过；页面根元素带 `translate="no"` 或 `.notranslate`（常见于禁用浏览器翻译的站点）不会被跳过；版本号 `1.2.3`、百分比、日期、`$5k`、`SKU-12345` 不处理
 
-* **可还原**：悬停已换算金额显示原价（`title` 提示）；右下角面板或油猴菜单一键「暂停换算」恢复网页原文，再点即恢复换算
+* **悬停看原价**：鼠标悬浮到已换算的金额上时，文字临时恢复为原币种原文（如 `$24`），移开后恢复人民币显示；不会改写页面原有 `title` 属性
+* **可还原**：右下角面板或油猴菜单一键「暂停换算」恢复网页原文，再点即恢复换算
 
 * **多接口降级**：主接口不可用时自动切换备用接口；汇率本地缓存 1 小时，到期后台刷新，刷新后页面重新换算
 
@@ -92,20 +93,22 @@
 ```
 npm install          # 安装 playwright-core（仅测试用）
 npm test             # 核心逻辑单元测试：node --test test/core.test.mjs（13 组）
-npm run test:e2e     # 真实 Chromium 端到端测试：node test/e2e.mjs（67 项）
+npm run test:e2e     # 真实 Chromium 端到端测试：node test/e2e.mjs（85 项）
 ```
 
 端到端测试覆盖：
 
 
 
-1. **本地复刻页** `test/fixture.html`：用与 [cloud.isif.net/pricing](https://cloud.isif.net/pricing) 相同的 `Intl.NumberFormat(..., {style:'currency'})` 生成美元 / 欧元等多币种价格表，验证符号 / 代码 / 名称 / 欧式数字 / 加密货币 / 拆分节点 / 动态插入 / 文本改写 / 排除区域 / 暂停还原 / 面板交互。
+1. **本地复刻页** `test/fixture.html`：用与 [cloud.isif.net/pricing](https://cloud.isif.net/pricing) 相同的 `Intl.NumberFormat(..., {style:'currency'})` 生成美元 / 欧元等多币种价格表，验证符号 / 代码 / 名称 / 欧式数字 / 加密货币 / 拆分节点 / 动态插入 / 文本改写 / 排除区域 / 悬停恢复原文 / 暂停还原 / 面板交互。
 
 2. **中文环境页** `test/fixture-zh.html`：验证 zh-CN 下的 `US$`、`JP¥`、`SGD 1,234.50`、`¥`（人民币不转换）等格式。
 
-3. **真实站点** [https://cloud.isif.net/pricing](https://cloud.isif.net/pricing)：等待商品目录渲染后注入脚本，逐一比对价格表换算结果与当日汇率计算值，全部通过（15 个价格单元格中 12 个有效价格全部换算、3 个 `—` 占位保持原样）。
+3. **`translate="no"` 页面** `test/fixture-translate.html`：复刻 [agentes.chat/zh](https://agentes.chat/zh) 的 `<html translate="no">` / `body.notranslate` 结构与 `$24`、`每年省 $60` 等价格，验证不被跳过、正常换算且悬停可恢复原文；同时验证 `.ccy-cny-skip` 显式跳过仍生效。
 
-4. **降级测试**：屏蔽主接口后仍能通过备用接口获得汇率并正常换算。
+4. **真实站点** [https://cloud.isif.net/pricing](https://cloud.isif.net/pricing)：等待商品目录渲染后注入脚本，逐一比对价格表换算结果与当日汇率计算值，全部通过（15 个价格单元格中 12 个有效价格全部换算、3 个 `—` 占位保持原样）。
+
+5. **降级测试**：屏蔽主接口后仍能通过备用接口获得汇率并正常换算。
 
 > 说明：测试环境用真实 Chrome 以桌面 UA 访问真实站点；如遇 Cloudflare 人机验证导致价格列表未加载，E2E 会报告该项失败而不会伪造结果。
 
@@ -139,6 +142,7 @@ currency-to-cny/
 │   ├── e2e.mjs                  # 端到端测试（本地复刻页 + 真实站点 + 降级）
 │   ├── fixture.html             # 复刻 cloud.isif.net/pricing 的测试页
 │   ├── fixture-zh.html          # 中文环境格式测试页
+│   ├── fixture-translate.html   # translate="no" / notranslate 页面测试页（复刻 agentes.chat）
 │   ├── fixtures/                # 真实汇率接口响应快照
 │   └── screenshots/             # 测试截图
 └── node_modules/                # 仅测试依赖

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" translate="no">
+<head>
+<meta charset="utf-8">
+<title>agentes.chat 风价格页（translate="no" 本地复刻）</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif; margin: 0; padding: 32px; background: #f8fafc; color: #111827; }
+  .card { max-width: 760px; background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 20px 24px; margin-bottom: 16px; }
+  .price { font-size: 40px; font-weight: 700; }
+  .muted { color: #6b7280; font-size: 14px; }
+  .split span { font-size: 28px; font-weight: 700; }
+</style>
+</head>
+<body class="notranslate">
+<div class="card">
+  <p class="muted">复刻 agentes.chat/zh：根元素带 translate="no"、body 带 notranslate，价格在普通文本节点中。</p>
+  <p>按月：<s id="tr-list-price">$29</s> <strong class="price" id="tr-price">$24</strong> /月</p>
+  <p><b id="tr-save">每年省 $60</b></p>
+  <p><span id="tr-addon">最多 15 人，每增加一人每月 $4</span></p>
+  <p><dd id="tr-monthly">每月 $30</dd></p>
+</div>
+<div class="card">
+  <div class="split" id="tr-split"><span>$</span><span>14</span><span>.99</span></div>
+</div>
+<div class="card">
+  <div class="notranslate">不应因 notranslate 跳过：<span id="tr-notranslate">$0.99</span></div>
+  <div class="ccy-cny-skip">显式跳过区域：<span id="tr-skip">$5.00</span></div>
+</div>
+</body>
+</html>

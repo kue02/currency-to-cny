@@ -2,7 +2,7 @@
 // @name         全球货币 → 人民币（实时汇率）
 // @name:en      Global Currency → CNY (Live Rates)
 // @namespace    https://github.com/currency-to-cny
-// @version      1.0.0
+// @version      1.1.0
 // @description  自动识别网页中显示的各国货币金额，按最新汇率换算为人民币（¥）。支持 160+ 法定货币与主流加密货币、动态加载内容、一键还原原文。
 // @author       k
 // @match        *://*/*
@@ -467,9 +467,12 @@
   let refreshing = false;
   let langKind = 'other';
 
-  const nodeRecords = new Map();   // Text -> { original, replaced, hits }
-  const titleRecords = new Map();  // Element -> { origTitle, raws, set }
+  const nodeRecords = new Map();   // Text -> { original, replaced, hits, el, hovering }
+  const elementRecords = new Map(); // Element -> Set<Text>（用于悬停恢复原文）
   const groupRecords = new Map();  // Element -> true（跨节点价格）
+  let hoverEl = null;              // 当前悬停的已换算元素
+  let hoverLeaveTimer = 0;
+  let hoverBound = false;
   const pendingText = new Set();
   const pendingRoots = new Set();
   const scanTasks = [];            // TreeWalker 队列
@@ -503,7 +506,7 @@
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'SELECT', 'OPTION', 'CODE', 'PRE', 'KBD', 'SAMP',
     'SVG', 'MATH', 'CANVAS', 'TEMPLATE', 'HEAD', 'TITLE', 'IFRAME', 'OBJECT', 'EMBED',
   ]);
-  const SKIP_CLASS_OR_ATTR = '[contenteditable="true"],[contenteditable=""],[translate="no"],.notranslate,.ccy-cny-skip';
+  const SKIP_CLASS_OR_ATTR = '[contenteditable="true"],[contenteditable=""],.ccy-cny-skip';
 
   function isSkippedElement(el) {
     if (!el || el.nodeType !== 1) return true;
@@ -522,7 +525,7 @@
           if (SKIP_SUBTREE_TAGS.has(node.tagName)) return NodeFilter.FILTER_REJECT;
           if (node.isContentEditable) return NodeFilter.FILTER_REJECT;
           try {
-            if (node.hasAttribute && (node.getAttribute('translate') === 'no' || node.classList.contains('notranslate') || node.classList.contains('ccy-cny-skip'))) {
+            if (node.hasAttribute && node.classList.contains('ccy-cny-skip')) {
               return NodeFilter.FILTER_REJECT;
             }
           } catch (_) { /* ignore */ }
@@ -566,28 +569,118 @@
     scheduleScanLoop();
   }
 
-  function addOriginalTitle(el, raws) {
-    if (!el || el.nodeType !== 1) return;
-    if (el === document.body || el === document.documentElement) return;
-    let info = titleRecords.get(el);
-    if (!info) {
-      let orig = null;
-      try { orig = el.getAttribute('title'); } catch (_) { /* ignore */ }
-      info = { origTitle: orig, raws: [], set: null };
-      titleRecords.set(el, info);
+  function registerNodeRecord(node, rec, el) {
+    nodeRecords.set(node, rec);
+    rec.el = el || null;
+    if (!el) return;
+    let set = elementRecords.get(el);
+    if (!set) {
+      set = new Set();
+      elementRecords.set(el, set);
     }
-    for (const r of raws) {
-      if (r && !info.raws.includes(r)) {
-        info.raws.push(r);
-        if (info.raws.length > 12) info.raws.shift();
+    set.add(node);
+  }
+
+  function unregisterNodeRecord(node) {
+    const rec = nodeRecords.get(node);
+    if (!rec) return;
+    if (rec.el) {
+      const set = elementRecords.get(rec.el);
+      if (set) {
+        set.delete(node);
+        if (!set.size) elementRecords.delete(rec.el);
       }
     }
-    if (info.origTitle !== null) return; // 页面自有 title，不覆盖
-    const next = '原价：' + info.raws.join('；');
-    if (info.set !== next) {
-      info.set = next;
-      try { el.setAttribute('title', next); } catch (_) { /* ignore */ }
+    nodeRecords.delete(node);
+  }
+
+  // ---------- 悬停恢复原文 ----------
+  function clearHoverTimer() {
+    if (hoverLeaveTimer) {
+      clearTimeout(hoverLeaveTimer);
+      hoverLeaveTimer = 0;
     }
+  }
+
+  // 结束悬停；restoreReplaced=true 时把仍处于原文状态的节点切回人民币
+  function endHover(restoreReplaced) {
+    if (!hoverEl) return;
+    const set = elementRecords.get(hoverEl);
+    if (set) {
+      for (const node of set) {
+        const rec = nodeRecords.get(node);
+        if (!rec || !rec.hovering) continue;
+        rec.hovering = false;
+        if (restoreReplaced && node.isConnected && node.nodeValue === rec.original) {
+          try { node.nodeValue = rec.replaced; } catch (_) { /* ignore */ }
+        }
+      }
+    }
+    hoverEl = null;
+  }
+
+  function findConvertedElement(target) {
+    let el = target && target.nodeType === 3 ? target.parentElement : target;
+    while (el && el.nodeType === 1) {
+      if (el.id === UI_HOST_ID) return null;
+      const set = elementRecords.get(el);
+      if (set && set.size) {
+        for (const n of set) {
+          if (n.isConnected && nodeRecords.has(n)) return el;
+        }
+      }
+      if (el === document.body || el === document.documentElement) break;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function setHoverElement(next) {
+    if (next === hoverEl) return;
+    if (hoverEl) endHover(true);
+    if (!next || !enabled) return;
+    const set = elementRecords.get(next);
+    if (!set) return;
+    hoverEl = next;
+    for (const node of set) {
+      const rec = nodeRecords.get(node);
+      if (!rec || !node.isConnected || node.nodeValue !== rec.replaced) continue;
+      rec.hovering = true;
+      try { node.nodeValue = rec.original; } catch (_) { rec.hovering = false; }
+    }
+  }
+
+  function onHoverIn(e) {
+    if (!enabled) return;
+    const next = findConvertedElement(e.target);
+    if (!next) return;
+    clearHoverTimer();
+    setHoverElement(next);
+  }
+
+  function onHoverOut(e) {
+    if (!enabled) return;
+    const next = findConvertedElement(e.relatedTarget);
+    if (next) {
+      clearHoverTimer();
+      setHoverElement(next);
+      return;
+    }
+    if (!hoverEl) return;
+    clearHoverTimer();
+    // 稍作延迟再还原，避免文字宽度变化导致指针在边缘反复进出时闪烁
+    hoverLeaveTimer = setTimeout(() => {
+      hoverLeaveTimer = 0;
+      setHoverElement(null);
+    }, 80);
+  }
+
+  function bindHoverEvents() {
+    if (hoverBound) return;
+    hoverBound = true;
+    document.addEventListener('mouseover', onHoverIn, true);
+    document.addEventListener('mouseout', onHoverOut, true);
+    window.addEventListener('blur', () => { clearHoverTimer(); endHover(true); });
   }
 
   function processTextNode(node) {
@@ -597,21 +690,29 @@
     if (!value || value.length < 2 || value.length > 8000) return;
     if (!/\d/.test(value) && value.trim().length > 6) return;
     const rec = nodeRecords.get(node);
-    if (rec && value === rec.replaced) return;
+    if (rec && (value === rec.replaced || (rec.hovering && value === rec.original))) return;
     const parent = node.parentElement;
     if (!parent) return;
     if (isSkippedElement(parent)) return;
 
     const result = converter.analyze(value);
     if (!result.hits.length) {
-      if (rec) nodeRecords.delete(node);
+      if (rec) unregisterNodeRecord(node);
       trySplitPrice(node);
       return;
     }
-    if (result.convertedText === value) return;
-    nodeRecords.set(node, { original: value, replaced: result.convertedText, hits: result.hits.length });
+    if (result.convertedText === value) {
+      if (rec) unregisterNodeRecord(node);
+      return;
+    }
+    if (rec) unregisterNodeRecord(node);
+    registerNodeRecord(node, {
+      original: value,
+      replaced: result.convertedText,
+      hits: result.hits.length,
+      hovering: false,
+    }, parent);
     node.nodeValue = result.convertedText;
-    addOriginalTitle(parent, result.hits.map((h) => h.raw));
     scheduleUIUpdate();
   }
 
@@ -658,23 +759,47 @@
     if (!nodes.length || nodes.length > 24) return false;
     const first = nodes[0];
     for (const nd of nodes) {
-      if (nodeRecords.has(nd) && nd.nodeValue === nodeRecords.get(nd).replaced) return false;
+      const r = nodeRecords.get(nd);
+      if (r && (nd.nodeValue === r.replaced || (r.hovering && nd.nodeValue === r.original))) return false;
+      if (r) unregisterNodeRecord(nd);
     }
     const newFirst = text.slice(0, hit.start) + hit.display + text.slice(hit.end);
     // 先记录，再改值，避免 MutationObserver 误判
     for (const nd of nodes) {
       const isFirst = nd === first;
-      nodeRecords.set(nd, { original: nd.nodeValue, replaced: isFirst ? newFirst : '', hits: isFirst ? 1 : 0 });
+      registerNodeRecord(nd, {
+        original: nd.nodeValue,
+        replaced: isFirst ? newFirst : '',
+        hits: isFirst ? 1 : 0,
+        hovering: false,
+      }, el);
     }
     for (const nd of nodes) nd.nodeValue = nodeRecords.get(nd).replaced;
     groupRecords.set(el, true);
     try { el.setAttribute('data-ccy-cny', ''); } catch (_) { /* ignore */ }
-    addOriginalTitle(el, [hit.raw]);
     scheduleUIUpdate();
     return true;
   }
 
   // ---------- 动态内容监听 ----------
+  function cleanupDisconnected(root) {
+    if (!root || root.isConnected) return;
+    if (root.nodeType === 3) {
+      unregisterNodeRecord(root);
+      return;
+    }
+    if (root.nodeType !== 1) return;
+    if (root.id === UI_HOST_ID) return;
+    if (hoverEl && (root === hoverEl || (root.contains && root.contains(hoverEl)))) {
+      hoverEl = null;
+    }
+    if (groupRecords.has(root)) groupRecords.delete(root);
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) unregisterNodeRecord(n);
+    elementRecords.delete(root);
+  }
+
   function onMutations(muts) {
     if (!enabled || !converter) return;
     let has = false;
@@ -682,10 +807,11 @@
       if (m.type === 'characterData') {
         const t = m.target;
         const rec = nodeRecords.get(t);
-        if (rec && t.nodeValue === rec.replaced) continue;
+        if (rec && (t.nodeValue === rec.replaced || (rec.hovering && t.nodeValue === rec.original))) continue;
         pendingText.add(t);
         has = true;
       } else if (m.type === 'childList') {
+        for (const n of m.removedNodes) cleanupDisconnected(n);
         for (const n of m.addedNodes) {
           if (n.nodeType === 3) {
             const rec = nodeRecords.get(n);
@@ -746,6 +872,8 @@
   // ---------- 还原 / 开关 ----------
   function restoreAll() {
     if (observer) { observer.disconnect(); observer = null; }
+    clearHoverTimer();
+    endHover(false);
     scanTasks.length = 0;
     pendingText.clear();
     pendingRoots.clear();
@@ -753,14 +881,7 @@
       if (node.isConnected) node.nodeValue = rec.original;
     }
     nodeRecords.clear();
-    for (const [el, info] of titleRecords) {
-      try {
-        if (info.set == null || el.getAttribute('title') !== info.set) continue;
-        if (info.origTitle === null) el.removeAttribute('title');
-        else el.setAttribute('title', info.origTitle);
-      } catch (_) { /* ignore */ }
-    }
-    titleRecords.clear();
+    elementRecords.clear();
     groupRecords.clear();
     try {
       document.querySelectorAll('[data-ccy-cny]').forEach((el) => el.removeAttribute('data-ccy-cny'));
@@ -882,7 +1003,7 @@
         <button class="act primary toggle">暂停换算</button>
         <button class="act refresh">刷新汇率</button>
       </div>
-      <div class="foot">悬停金额可看原价；汇率仅供参考，以实际交易为准。</div>
+      <div class="foot">悬停已换算金额可恢复原文；汇率仅供参考，以实际交易为准。</div>
     </div>
   `;
 
@@ -984,6 +1105,7 @@
   async function boot() {
     createUI();
     registerMenu();
+    bindHoverEvents();
     const cached = gm.get(CACHE_KEY, null);
     if (cached && cached.cnyPer && cached.cnyPer.CNY === 1 && cached.cnyPer.USD > 0) {
       applyRates(cached, { rescan: false });

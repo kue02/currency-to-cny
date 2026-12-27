@@ -144,9 +144,43 @@ try {
     check('文本节点被框架改写后 $12.50 重新换算', (await text('#mutating-price')) === 'Now ' + (await fmt(12.5 * rate.USD)), await text('#mutating-price'));
 
     const title = await page.getAttribute('#hero-vm', 'title');
-    check('悬停原价 title 保留原文', title && title.includes('€1.67'), title);
-    const priceTitle = await page.evaluate(() => document.querySelector('.price-table__price').getAttribute('title'));
-    check('表格价格 title 带原价', priceTitle && priceTitle.startsWith('原价：€'), priceTitle);
+    check('不再改写页面元素 title', title === null, title);
+
+    // 悬停恢复原文
+    const heroCny = await text('#hero-vm');
+    await page.hover('#hero-vm');
+    await page.waitForTimeout(150);
+    check('悬停已换算金额恢复原文', (await text('#hero-vm')) === '€1.67 起', await text('#hero-vm'));
+    await page.waitForTimeout(450);
+    check('悬停期间保持原文，不被重复换算', (await text('#hero-vm')) === '€1.67 起', await text('#hero-vm'));
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    check('移开鼠标后恢复人民币显示', (await text('#hero-vm')) === heroCny, await text('#hero-vm'));
+
+    const firstPriceCny = await text('.price-table__price');
+    await page.hover('.price-table__price');
+    await page.waitForTimeout(150);
+    const firstPriceHover = await text('.price-table__price');
+    check('悬停表格价格恢复原币种', /^€/.test(firstPriceHover), firstPriceHover);
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    check('移开表格价格后恢复人民币', (await text('.price-table__price')) === firstPriceCny, await text('.price-table__price'));
+
+    const splitCny = await text('#split-amazon');
+    await page.hover('#split-amazon');
+    await page.waitForTimeout(150);
+    check('悬停拆分节点价格恢复原文', (await text('#split-amazon')) === '$14.99', await text('#split-amazon'));
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    check('移开拆分节点价格后恢复人民币', (await text('#split-amazon')) === splitCny, await text('#split-amazon'));
+
+    const sentenceCny = await text('#fmt-sentence');
+    await page.hover('#fmt-sentence');
+    await page.waitForTimeout(150);
+    check('悬停含多个金额的句子整段恢复原文', (await text('#fmt-sentence')) === 'The plan costs $10.00 per month, and the add-on is €5 – €10.', await text('#fmt-sentence'));
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    check('移开含多个金额的句子后恢复人民币', (await text('#fmt-sentence')) === sentenceCny, await text('#fmt-sentence'));
 
     await page.screenshot({ path: path.join(screenshotDir, 'fixture-after.png'), fullPage: true });
 
@@ -177,7 +211,6 @@ try {
     await page.waitForTimeout(600);
     check('点击暂停后 hero 恢复原文', (await text('#hero-vm')) === '€1.67 起', await text('#hero-vm'));
     check('点击暂停后拆分价格恢复原文', (await text('#split-amazon')) === '$14.99', await text('#split-amazon'));
-    check('点击暂停后 title 被移除', (await page.getAttribute('#hero-vm', 'title')) === null, await page.getAttribute('#hero-vm', 'title'));
     const offState = await page.evaluate(() => window.__CCY_CNY__.getState());
     check('暂停后记录清空', offState.counts === 0 && offState.records === 0, JSON.stringify(offState.counts));
     await page.screenshot({ path: path.join(screenshotDir, 'fixture-paused.png'), fullPage: true });
@@ -231,8 +264,46 @@ try {
     await ctx.close();
   }
 
-  // ========== 3. 真实站点 https://cloud.isif.net/pricing ==========
-  console.log('\n[3] 真实站点 https://cloud.isif.net/pricing');
+  // ========== 3. translate="no" / notranslate 页面（复刻 agentes.chat/zh） ==========
+  console.log('\n[3] translate="no" 页面 fixture-translate.html（zh-Hans，复刻 agentes.chat）');
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 }, locale: 'zh-CN', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36' });
+    await ctx.addInitScript(GM_SHIM);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(base + '/fixture-translate.html', { waitUntil: 'load' });
+    await injectUserscript(page);
+    await waitReady(page);
+    const state = await page.evaluate(() => window.__CCY_CNY__.getState());
+    const rate = state.rates.cnyPer;
+    const fmt = async (v) => page.evaluate((x) => window.__CCY_CNY__.core.formatCny(x), v);
+    const text = (sel) => page.evaluate((s) => document.querySelector(s).textContent.replace(/\s+/g, ' ').trim(), sel);
+
+    check('html[translate="no"] 页面仍被扫描', state.counts > 0, JSON.stringify({ counts: state.counts, records: state.records }));
+    check('$24 → 人民币', (await text('#tr-price')) === (await fmt(24 * rate.USD)), await text('#tr-price'));
+    check('中文句子「每年省 $60」→ 人民币', (await text('#tr-save')) === '每年省 ' + (await fmt(60 * rate.USD)), await text('#tr-save'));
+    check('「每月 $30」→ 人民币', (await text('#tr-monthly')) === '每月 ' + (await fmt(30 * rate.USD)), await text('#tr-monthly'));
+    check('body.notranslate 内价格 $4 仍换算', (await text('#tr-addon')) === '最多 15 人，每增加一人每月 ' + (await fmt(4 * rate.USD)), await text('#tr-addon'));
+    check('.notranslate 子区域 $0.99 仍换算', (await text('#tr-notranslate')) === (await fmt(0.99 * rate.USD)), await text('#tr-notranslate'));
+    check('.ccy-cny-skip 显式跳过区域不改动', (await text('#tr-skip')) === '$5.00', await text('#tr-skip'));
+    check('拆分节点 $14.99 → 人民币', (await text('#tr-split')) === (await fmt(14.99 * rate.USD)), await text('#tr-split'));
+
+    const priceCny = await text('#tr-price');
+    await page.hover('#tr-price');
+    await page.waitForTimeout(150);
+    check('translate="no" 页面悬停价格恢复原文 $24', (await text('#tr-price')) === '$24', await text('#tr-price'));
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    check('移开后恢复人民币', (await text('#tr-price')) === priceCny, await text('#tr-price'));
+
+    await page.screenshot({ path: path.join(screenshotDir, 'fixture-translate-after.png'), fullPage: true });
+    check('translate="no" 页面无脚本报错', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+
+  // ========== 4. 真实站点 https://cloud.isif.net/pricing ==========
+  console.log('\n[4] 真实站点 https://cloud.isif.net/pricing');
   {
     const ctx = await browser.newContext({
       viewport: { width: 1280, height: 1400 },
@@ -292,7 +363,7 @@ try {
       }
       check('真实价格表全部换算为人民币', allOk && realCount > 0, mismatches.slice(0, 3).join(' ; ') || `共 ${realCount} 个有效价格`);
       check('页面中不再残留原币种价格元素文本', after.filter((t) => !isPlaceholder(t)).every((t) => t.startsWith('¥')), after.slice(0, 5).join(' | '));
-      const hero = await page.evaluate(() => Array.from(document.querySelectorAll('.price-table__price')).slice(0, 6).map((e) => e.textContent.trim() + (e.title ? ' [' + e.title + ']' : '')));
+      const hero = await page.evaluate(() => Array.from(document.querySelectorAll('.price-table__price')).slice(0, 6).map((e) => e.textContent.trim()));
       console.log('  换算后示例:', hero.join(' | '));
       await page.screenshot({ path: path.join(screenshotDir, 'live-isif-after.png'), fullPage: true });
       check('真实站点注入后无脚本错误', errors.length === 0, errors.join(' | '));
@@ -300,8 +371,8 @@ try {
     await ctx.close();
   }
 
-  // ========== 4. 主汇率接口失败时的降级 ==========
-  console.log('\n[4] 主接口不可用时的降级测试（屏蔽 open.er-api.com）');
+  // ========== 5. 主汇率接口失败时的降级 ==========
+  console.log('\n[5] 主接口不可用时的降级测试（屏蔽 open.er-api.com）');
   {
     const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 }, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36' });
     await ctx.addInitScript(GM_SHIM + `
